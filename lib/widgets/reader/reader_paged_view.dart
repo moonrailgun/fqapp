@@ -3,6 +3,7 @@ import 'dart:ui' as ui show PictureRecorder, Picture;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/gestures.dart';
+import 'package:flutter/physics.dart' show ClampedSimulation;
 import 'package:flutter/rendering.dart'
     show RenderProxyBox, PaintingContext, ContainerLayer, BoxHitTestResult;
 import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
@@ -479,6 +480,31 @@ class _QueuedPageTurn {
   const _QueuedPageTurn(this.direction, {required this.animate});
 }
 
+class _ReaderPageScrollPhysics extends PageScrollPhysics {
+  const _ReaderPageScrollPhysics({super.parent});
+
+  @override
+  _ReaderPageScrollPhysics applyTo(ScrollPhysics? ancestor) =>
+      _ReaderPageScrollPhysics(parent: buildParent(ancestor));
+
+  @override
+  Simulation? createBallisticSimulation(
+    ScrollMetrics position,
+    double velocity,
+  ) {
+    final simulation = super.createBallisticSimulation(position, velocity);
+    if (simulation == null) return null;
+    final width = position.viewportDimension;
+    final page = position.pixels / width;
+    // A fast release can drive the spring past its target and reveal a third page.
+    return ClampedSimulation(
+      simulation,
+      xMin: page.floorToDouble() * width,
+      xMax: page.ceilToDouble() * width,
+    );
+  }
+}
+
 class ReaderPagedViewState extends State<ReaderPagedView>
     with TickerProviderStateMixin {
   late PageController _controller = _newController();
@@ -489,6 +515,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
   double _swipeStartDx = 0;
   double _swipeLastDx = 0;
   Drag? _pageDrag;
+  VoidCallback? _ballisticCleanup;
   // PageView reports midpoint crossings, including those later cancelled.
   // Publish just the committed destination once the user finishes the turn.
   int? _scrollFrom;
@@ -707,7 +734,13 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     _syncFullPageTurn();
   }
 
+  void _clearBallisticListener() {
+    _ballisticCleanup?.call();
+    _ballisticCleanup = null;
+  }
+
   void _replaceController() {
+    _clearBallisticListener();
     _controller.removeListener(_onControllerChanged);
     final oldController = _controller;
     _controller = _newController();
@@ -1048,6 +1081,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     final target = _activePageTurnTarget;
     if (!_turning || target == null) return;
     ++_turnEpoch;
+    _clearBallisticListener();
     final turn = _curlTurn;
     if (turn != null) {
       _curlAnimation.stop();
@@ -1347,8 +1381,44 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     }
   }
 
+  void _beginBallisticSettle(
+    ScrollPosition position,
+    int target,
+    Drag activeDrag,
+    DragEndDetails details,
+  ) {
+    final controller = _controller;
+    final epoch = ++_turnEpoch;
+    _clearBallisticListener();
+    _turning = true;
+    _activePageTurnTarget = target;
+    activeDrag.end(details);
+    if (!position.isScrollingNotifier.value) {
+      if (mounted &&
+          identical(controller, _controller) &&
+          epoch == _turnEpoch) {
+        _finishScrollTurn(target);
+      }
+      return;
+    }
+    void onScrollChanged() {
+      if (position.isScrollingNotifier.value) return;
+      _clearBallisticListener();
+      if (mounted &&
+          identical(controller, _controller) &&
+          epoch == _turnEpoch) {
+        _finishScrollTurn((_attachedPage ?? target.toDouble()).round());
+      }
+    }
+
+    _ballisticCleanup = () =>
+        position.isScrollingNotifier.removeListener(onScrollChanged);
+    position.isScrollingNotifier.addListener(onScrollChanged);
+  }
+
   void _cancelPageDrag() {
     ++_turnEpoch;
+    _clearBallisticListener();
     _activePageTurnTarget = null;
     _dragging = false;
     _turnDrag = null;
@@ -1408,7 +1478,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
         _dragStart = details;
       },
       onHorizontalDragUpdate: _updateTurnDrag,
-      onHorizontalDragEnd: (_) => _endTurnDrag(),
+      onHorizontalDragEnd: (details) => _endTurnDrag(details: details),
       onHorizontalDragCancel: () => _endTurnDrag(cancel: true),
       child: child,
     );
@@ -1421,9 +1491,16 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     if (drag == null) {
       final startX = _dragStart.localPosition.dx;
       final delta = startX - x;
-      // A lone recognizer can win the arena before Flutter's touch slop.
-      if (delta.abs() < 6) return;
-      final direction = delta.sign.toInt();
+      if (_followsFinger) {
+        final primary = details.primaryDelta ?? 0;
+        if (delta == 0 && primary == 0) return;
+      } else {
+        // A lone recognizer can win the arena before Flutter's touch slop.
+        if (delta.abs() < 6) return;
+      }
+      final direction = delta != 0
+          ? delta.sign.toInt()
+          : ((details.primaryDelta ?? 0) < 0 ? 1 : -1);
       drag = ReaderTurnDrag(
         startX: startX,
         direction: direction,
@@ -1451,12 +1528,13 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     if (_atEdge || _motionDisabled) return;
     if (_followsFinger) {
       final direction = drag.direction;
-      final target = _scrollFrom! + direction;
-      final page = (_startPage + direction * drag.progress).clamp(
-        target - (direction > 0 ? 1 : 0),
-        target + (direction < 0 ? 1 : 0),
-      );
-      final offset = _attachedPosition!.pixels - page * _viewportWidth;
+      final from = _scrollFrom!;
+      final width = _viewportWidth;
+      // Anchor the seam to the finger in the stationary viewport, including
+      // when the finger reverses direction before release.
+      final pixels =
+          (from + (direction > 0 ? 1 : 0)) * width - x.clamp(0.0, width);
+      final offset = _attachedPosition!.pixels - pixels;
       _pageDrag?.update(
         DragUpdateDetails(
           sourceTimeStamp: details.sourceTimeStamp,
@@ -1471,7 +1549,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     }
   }
 
-  void _endTurnDrag({bool cancel = false}) {
+  void _endTurnDrag({DragEndDetails? details, bool cancel = false}) {
     if (!_dragging) return;
     _dragging = false;
     final drag = _turnDrag;
@@ -1485,14 +1563,57 @@ class ReaderPagedViewState extends State<ReaderPagedView>
       return;
     }
     final direction = drag.direction;
-    final complete = !cancel && drag.advances;
     if (_motionDisabled) {
+      final complete = !cancel && drag.advances;
       if (complete) _controller.jumpToPage(_startPage.round() + direction);
     } else if (_followsFinger) {
-      // animateToPage/jumpToPage replaces and disposes the drag activity.
+      final from = _scrollFrom!;
+      if (cancel) {
+        _pageDrag = null;
+        unawaited(_settleScroll(from));
+        return;
+      }
+      final first = from + (direction < 0 ? -1 : 0);
+      final last = from + (direction > 0 ? 1 : 0);
+      var endDetails = details ?? DragEndDetails();
+      final velocity = endDetails.primaryVelocity ?? 0;
+      final current = _attachedPage;
+      if (current != null &&
+          ((velocity < 0 && current >= last) ||
+              (velocity > 0 && current <= first))) {
+        endDetails = DragEndDetails(primaryVelocity: 0);
+      }
+      final effectiveVelocity = endDetails.primaryVelocity ?? 0;
+      final position = _attachedPosition;
+      final int settleTarget;
+      if (current == null || position == null) {
+        settleTarget = from;
+      } else {
+        final tolerance = const _ReaderPageScrollPhysics().toleranceFor(
+          position,
+        );
+        // Scroll velocity is opposite to DragEndDetails.primaryVelocity.
+        final scrollVelocity = -effectiveVelocity;
+        var targetPage = current;
+        if (scrollVelocity < -tolerance.velocity) {
+          targetPage -= 0.5;
+        } else if (scrollVelocity > tolerance.velocity) {
+          targetPage += 0.5;
+        }
+        settleTarget = targetPage
+            .round()
+            .clamp(current.floor(), current.ceil())
+            .clamp(first, last);
+      }
+      final activeDrag = _pageDrag;
       _pageDrag = null;
-      unawaited(_settleScroll(_scrollFrom! + (complete ? direction : 0)));
+      if (activeDrag != null && position != null) {
+        _beginBallisticSettle(position, settleTarget, activeDrag, endDetails);
+      } else {
+        unawaited(_settleScroll(settleTarget));
+      }
     } else {
+      final complete = !cancel && drag.advances;
       unawaited(_settleOverlay(complete ? 1 : 0));
     }
   }
@@ -1751,8 +1872,10 @@ class ReaderPagedViewState extends State<ReaderPagedView>
           _effectiveTurnStyle == ReaderPageTurnStyle.slide ||
           _effectiveTurnStyle == ReaderPageTurnStyle.cover,
       pageSnapping: false,
-      physics: const NeverScrollableScrollPhysics(
-        parent: ClampingScrollPhysics(),
+      physics: NeverScrollableScrollPhysics(
+        parent: _followsFinger
+            ? const _ReaderPageScrollPhysics(parent: ClampingScrollPhysics())
+            : const ClampingScrollPhysics(),
       ),
       itemCount: _itemCount,
       onPageChanged: (index) {

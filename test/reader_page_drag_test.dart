@@ -118,44 +118,47 @@ void main() {
   );
 
   for (final style in ReaderPageTurnStyle.values) {
-    testWidgets('$style slow reversal accumulates beyond finger jitter', (
-      tester,
-    ) async {
-      final pages = <int>[];
-      await _pumpPager(tester, style, onPageChanged: pages.add);
-      final state = tester.state<ReaderPagedViewState>(
-        find.byType(ReaderPagedView),
-      );
-      final center = tester.getCenter(find.byType(PageView));
-      for (final sign in [-1, 1]) {
-        final drag = await tester.startGesture(center);
-        await drag.moveBy(Offset(sign * 90.0, 0));
-        await tester.pump();
-        for (var i = 0; i < 8; i++) {
-          await drag.moveBy(Offset(-sign * 1.0, 0));
+    if (style != ReaderPageTurnStyle.slide &&
+        style != ReaderPageTurnStyle.cover) {
+      testWidgets('$style slow reversal accumulates beyond finger jitter', (
+        tester,
+      ) async {
+        final pages = <int>[];
+        await _pumpPager(tester, style, onPageChanged: pages.add);
+        final state = tester.state<ReaderPagedViewState>(
+          find.byType(ReaderPagedView),
+        );
+        final center = tester.getCenter(find.byType(PageView));
+        for (final sign in [-1, 1]) {
+          final drag = await tester.startGesture(center);
+          await drag.moveBy(Offset(sign * 90.0, 0));
+          await tester.pump();
+          for (var i = 0; i < 8; i++) {
+            await drag.moveBy(Offset(-sign * 1.0, 0));
+          }
+          await drag.up();
+          // Interrupt the pending settle before a texture capture can finish.
+          final next = await tester.startGesture(center);
+          expect(state.currentPage, 1);
+          expect(pages, isEmpty);
+          await next.cancel();
+          await tester.pumpAndSettle();
         }
-        await drag.up();
-        // Interrupt the pending settle before a texture capture can finish.
-        final next = await tester.startGesture(center);
-        expect(state.currentPage, 1);
-        expect(pages, isEmpty);
-        await next.cancel();
+        final advance = await tester.startGesture(center);
+        await advance.moveBy(const Offset(-90, 0));
+        await advance.moveBy(const Offset(26, 0));
+        for (var i = 0; i < 8; i++) {
+          await advance.moveBy(const Offset(-1, 0));
+        }
+        await advance.moveBy(const Offset(1.5, 0));
+        await advance.up();
+        final stop = await tester.startGesture(center);
+        expect(pages, [2]);
+        await stop.cancel();
         await tester.pumpAndSettle();
-      }
-      final advance = await tester.startGesture(center);
-      await advance.moveBy(const Offset(-90, 0));
-      await advance.moveBy(const Offset(26, 0));
-      for (var i = 0; i < 8; i++) {
-        await advance.moveBy(const Offset(-1, 0));
-      }
-      await advance.moveBy(const Offset(1.5, 0));
-      await advance.up();
-      final stop = await tester.startGesture(center);
-      expect(pages, [2]);
-      await stop.cancel();
-      await tester.pumpAndSettle();
-      expect(state.isTurning, isFalse);
-    });
+        expect(state.isTurning, isFalse);
+      });
+    }
 
     testWidgets(
       '$style system cancel past midpoint rolls back on immediate takeover',
@@ -212,28 +215,30 @@ void main() {
 
   for (final style in [ReaderPageTurnStyle.slide, ReaderPageTurnStyle.cover]) {
     testWidgets(
-      '$style short drag completes linearly, retreat cancels even past halfway',
+      '$style slow release settles across midpoint with spring physics',
       (tester) async {
         final pages = <int>[];
         await _pumpPager(tester, style, onPageChanged: pages.add);
         final view = find.byType(PageView);
         final controller = tester.widget<PageView>(view).controller!;
         final rect = tester.getRect(view);
+        // Drag past midpoint (finger at 30% of viewport) then release at rest.
         final first = await tester.startGesture(rect.center);
         await first.moveBy(Offset(-rect.width * .2, 0));
         await tester.pump();
+        expect(controller.page, closeTo(1.7, .005));
         await first.up();
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 120));
-        expect(controller.page, closeTo(1.6, .005));
-        await tester.pump(const Duration(milliseconds: 120));
+        await tester.pumpAndSettle();
         expect(controller.page, closeTo(2, .005));
+        expect(pages, [2]);
+
+        // Drag backward past midpoint, then pull back before midpoint before release.
         final back = await tester.startGesture(
           rect.centerLeft + const Offset(10, 0),
         );
         await back.moveBy(Offset(rect.width * .8, 0));
         await tester.pump();
-        await back.moveBy(Offset(-rect.width * .1, 0));
+        await back.moveTo(Offset(rect.left + rect.width * .3, rect.center.dy));
         await tester.pump();
         await back.up();
         await tester.pumpAndSettle();
@@ -243,22 +248,27 @@ void main() {
     );
 
     testWidgets(
-      '$style interruption honours the release direction before the midpoint',
+      '$style interruption honours the ballistic target before settling',
       (tester) async {
         await _pumpPager(tester, style);
         final view = find.byType(PageView);
+        final rect = tester.getRect(view);
         final state = tester.state<ReaderPagedViewState>(
           find.byType(ReaderPagedView),
         );
         unawaited(state.turnPage(1));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 40));
-        final next = await tester.startGesture(tester.getCenter(view));
+        final next = await tester.startGesture(
+          Offset(rect.left + rect.width * .8, rect.center.dy),
+        );
         expect(state.currentPage, 2);
-        await next.moveBy(const Offset(-320, 0));
-        await next.moveBy(const Offset(40, 0));
+        // Drag forward without crossing the midpoint, then release at rest so
+        // the ballistic target returns to page 2.
+        await next.moveTo(Offset(rect.left + rect.width * .65, rect.center.dy));
+        await tester.pump();
         await next.up();
-        final third = await tester.startGesture(tester.getCenter(view));
+        final third = await tester.startGesture(rect.center);
         expect(state.currentPage, 2);
         expect(state.pendingTurnDirections, isEmpty);
         await third.cancel();
@@ -292,7 +302,7 @@ void main() {
               timeStamp: tester.binding.currentSystemFrameTimeStamp,
             );
           }
-          expect(controller.page, closeTo(1.6, .01));
+          expect(controller.page, closeTo(1.725, .01));
           await first.up(timeStamp: tester.binding.currentSystemFrameTimeStamp);
           expect(controller.position.isScrollingNotifier.value, isTrue);
 
@@ -379,7 +389,7 @@ void main() {
         // A held second swipe moves the page immediately and waits for release.
         await tester.pumpAndSettle();
         await firstTurn;
-        expect(controller.page, closeTo(2.6, .001));
+        expect(controller.page, closeTo(2.725, .001));
         expect(controller.position.isScrollingNotifier.value, isTrue);
         expect(pager.pendingTurnDirections, isEmpty);
         expect(tester.binding.hasScheduledFrame, isFalse);
@@ -421,23 +431,18 @@ void main() {
     });
 
     for (final direction in [1, -1]) {
-      for (final startX in [40.0, 140.0, 280.0, 360.0]) {
-        testWidgets('$style 翻页从屏幕边沿滑入，与触点无关（direction $direction x=$startX）', (
+      for (final startX in [140.0, 280.0]) {
+        testWidgets('$style direction $direction follows finger from $startX', (
           tester,
         ) async {
           await _pumpPager(tester, style);
           final viewport = tester.getRect(find.byType(PageView));
+          var finger = viewport.topLeft + Offset(startX, 300);
+          final gesture = await tester.startGesture(finger);
           final seamPage = direction > 0 ? 2 : 1;
-          final gesture = await tester.startGesture(
-            viewport.topLeft + Offset(startX, 300),
-          );
-          // 位移从「起手点以来的手指位移」算，因此接缝位置只跟拖了多远
-          // 有关，跟手指按在屏幕哪个位置无关：下一页的左缘从右缘进入、
-          // 上一页的右缘从左缘进入，中途反向也按位移退回去。
-          for (final distance in [24.0, 60.0, 40.0]) {
-            await gesture.moveTo(
-              viewport.topLeft + Offset(startX - direction * distance, 300),
-            );
+          for (final distance in [30.0, 50.0, -20.0]) {
+            finger += Offset(-direction * distance, 0);
+            await gesture.moveTo(finger);
             await tester.pump();
             final seam = style == ReaderPageTurnStyle.cover
                 ? tester.getTopRight(
@@ -452,22 +457,17 @@ void main() {
               );
               expect(fixed.dx, closeTo(viewport.left, .1));
             }
-            final expected = direction > 0
-                ? viewport.right - distance
-                : viewport.left + distance;
-            expect(seam.dx, closeTo(expected, 0.1));
+            expect(seam.dx, closeTo(finger.dx, 0.1));
           }
-          // 拖过屏宽一半以上再松手，翻页完成。
-          await gesture.moveTo(
-            viewport.topLeft + Offset(startX - direction * 320, 300),
-          );
-          await tester.pump();
           await gesture.up();
           await tester.pumpAndSettle();
           final controller = tester
               .widget<PageView>(find.byType(PageView))
               .controller!;
-          expect(controller.page, (direction > 0 ? 2 : 0).toDouble());
+          final expectedPage = startX < 200
+              ? (direction > 0 ? 2 : 1)
+              : (direction > 0 ? 1 : 0);
+          expect(controller.page, expectedPage.toDouble());
           expect(tester.takeException(), isNull);
         });
       }

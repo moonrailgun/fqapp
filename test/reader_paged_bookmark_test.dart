@@ -49,7 +49,7 @@ void main() {
           final expectedShift =
               style == ReaderPageTurnStyle.cover && direction < 0
               ? 0.0
-              : -direction * 120.0;
+              : -direction * (viewport.width / 2 + 120.0);
           expect(
             tester.getTopLeft(ribbon).dx,
             closeTo(origin.dx + expectedShift, 0.1),

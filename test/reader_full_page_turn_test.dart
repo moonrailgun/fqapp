@@ -221,7 +221,8 @@ void main() {
     final incomingRect = tester.getRect(bars.at(1));
     expect(tester.widget<ReaderStatusBar>(bars.at(0)).pageIndex, 0);
     expect(tester.widget<ReaderStatusBar>(bars.at(1)).pageIndex, 1);
-    expect(outgoingRect.left, closeTo(-160, 1.0));
+    // Seam follows the finger at x = screenWidth - 180.
+    expect(outgoingRect.left, closeTo(-180, 1.0));
     expect(incomingRect.left, closeTo(0, 1.0));
 
     final headers = find.descendant(
@@ -229,7 +230,7 @@ void main() {
       matching: find.text('整页翻页测试'),
     );
     expect(headers, findsNWidgets(2));
-    expect(tester.getTopLeft(headers.at(0)).dx, closeTo(20 - 160, 1.0));
+    expect(tester.getTopLeft(headers.at(0)).dx, closeTo(20 - 180, 1.0));
     expect(tester.getTopLeft(headers.at(1)).dx, closeTo(20, 1.0));
 
     await gesture.moveBy(const Offset(-160, 0));
@@ -268,18 +269,19 @@ void main() {
     final incomingRect = tester.getRect(bars.at(1));
     expect(tester.widget<ReaderStatusBar>(bars.at(0)).pageIndex, 0);
     expect(tester.widget<ReaderStatusBar>(bars.at(1)).pageIndex, 1);
-    expect(outgoingRect.left, closeTo(-160, 4.0));
-    expect(incomingRect.left, closeTo(screenSize.width - 160, 4.0));
+    // Seam follows the finger at x = screenWidth - 180.
+    expect(outgoingRect.left, closeTo(-180, 4.0));
+    expect(incomingRect.left, closeTo(screenSize.width - 180, 4.0));
 
     final headers = find.descendant(
       of: overlayFinder,
       matching: find.text('整页翻页测试'),
     );
     expect(headers, findsNWidgets(2));
-    expect(tester.getTopLeft(headers.at(0)).dx, closeTo(-160 + 20, 4.0));
+    expect(tester.getTopLeft(headers.at(0)).dx, closeTo(-180 + 20, 4.0));
     expect(
       tester.getTopLeft(headers.at(1)).dx,
-      closeTo(screenSize.width - 160 + 20, 4.0),
+      closeTo(screenSize.width - 180 + 20, 4.0),
     );
 
     await gesture.moveBy(const Offset(-160, 0));
