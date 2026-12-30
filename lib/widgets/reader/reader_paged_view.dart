@@ -86,6 +86,49 @@ class ReaderHorizontalSheets extends StatelessWidget {
     builder: (context, constraints) {
       final width = constraints.maxWidth;
       final seam = (1 - fraction) * width;
+      if (cover) {
+        final shadowWidth = 30 / MediaQuery.devicePixelRatioOf(context);
+        final strength = (seam / shadowWidth).clamp(0.0, 1.0);
+        // Keep the revealed sheet stationary at (0, 0) behind the moving sheet
+        // instead of wrapping it in a per-frame Transform + ClipRect pair,
+        // which causes subpixel shimmer/flicker on fractional-DPR displays.
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            ?background,
+            right,
+            Transform.translate(
+              offset: Offset(-fraction * width, 0),
+              child: Stack(
+                fit: StackFit.expand,
+                clipBehavior: Clip.none,
+                children: [
+                  left,
+                  if (seam > 0 && seam < width)
+                    Positioned(
+                      left: width,
+                      width: shadowWidth,
+                      top: 0,
+                      bottom: 0,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            stops: const [0, .38, 1],
+                            colors: [
+                              Color.fromRGBO(0, 0, 0, .32 * strength),
+                              Color.fromRGBO(0, 0, 0, .10 * strength),
+                              const Color(0x00000000),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        );
+      }
       return Stack(
         fit: StackFit.expand,
         children: [
@@ -94,10 +137,7 @@ class ReaderHorizontalSheets extends StatelessWidget {
             offset: Offset(-fraction * width, 0),
             child: left,
           ),
-          Transform.translate(
-            offset: Offset(seam, 0),
-            child: cover ? _RevealedPage(offset: seam, child: right) : right,
-          ),
+          Transform.translate(offset: Offset(seam, 0), child: right),
         ],
       );
     },
@@ -519,6 +559,8 @@ class ReaderPagedViewState extends State<ReaderPagedView>
   // PageView reports midpoint crossings, including those later cancelled.
   // Publish just the committed destination once the user finishes the turn.
   int? _scrollFrom;
+  int? _scrollLeftIndex;
+  int? _scrollRightIndex;
   // Only chapter loading can defer input. In-page turns are interruptible.
   static const _maxQueuedTurns = 3;
   final List<_QueuedPageTurn> _queuedTurns = [];
@@ -811,6 +853,26 @@ class ReaderPagedViewState extends State<ReaderPagedView>
         _itemCount > 1) {
       final current = _attachedPage;
       if (current != null) {
+        final left = _scrollLeftIndex;
+        final right = _scrollRightIndex;
+        if (left != null &&
+            right != null &&
+            left >= 0 &&
+            right < _itemCount &&
+            right == left + 1) {
+          _scrollTurnFraction.value = (current - left).clamp(0.0, 1.0);
+          host.update(
+            _fullPageTurnOwner,
+            ReaderFullPageScrollTurn(
+              style: _effectiveTurnStyle,
+              layout: widget.layout,
+              leftIndex: left,
+              rightIndex: right,
+              fraction: _scrollTurnFraction,
+            ),
+          );
+          return;
+        }
         final clamped = current.clamp(0.0, (_itemCount - 1).toDouble());
         final floor = clamped.floor();
         final ceil = clamped.ceil();
@@ -1056,7 +1118,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
   @override
   void dispose() {
     einkModeNotifier.removeListener(_onMotionPolicyChanged);
-    _cancelPageDrag();
+    _cancelPageDrag(syncOverlay: false);
     _queuedTurnGeneration++;
     _queuedTurns.clear();
     _releaseRippleWaiter();
@@ -1104,9 +1166,12 @@ class ReaderPagedViewState extends State<ReaderPagedView>
   void _finishScrollTurn(int target) {
     final from = _scrollFrom;
     _scrollFrom = null;
+    _scrollLeftIndex = null;
+    _scrollRightIndex = null;
     _activePageTurnTarget = null;
     _turning = false;
     if (from != null && target != from) _reportPage(target);
+    _syncFullPageTurn();
     _drainQueuedTurns();
   }
 
@@ -1162,7 +1227,11 @@ class ReaderPagedViewState extends State<ReaderPagedView>
       _beginOverlay(current.round(), direction.sign);
       await _settleOverlay(1, keyDuration: keyDuration);
     } else {
-      _scrollFrom = current.round();
+      final from = current.round();
+      _scrollFrom = from;
+      _scrollLeftIndex = direction.sign > 0 ? from : target;
+      _scrollRightIndex = direction.sign > 0 ? target : from;
+      _syncFullPageTurn();
       await _settleScroll(target, keyDuration: keyDuration);
     }
   }
@@ -1416,7 +1485,7 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     position.isScrollingNotifier.addListener(onScrollChanged);
   }
 
-  void _cancelPageDrag() {
+  void _cancelPageDrag({bool syncOverlay = true}) {
     ++_turnEpoch;
     _clearBallisticListener();
     _activePageTurnTarget = null;
@@ -1425,6 +1494,9 @@ class ReaderPagedViewState extends State<ReaderPagedView>
     _pageDrag?.cancel();
     _pageDrag = null;
     _scrollFrom = null;
+    _scrollLeftIndex = null;
+    _scrollRightIndex = null;
+    if (syncOverlay) _syncFullPageTurn();
   }
 
   /// 滑动直翻：把页面内容包一层水平拖拽识别。越过阈值（屏宽 20%）时直接
@@ -1517,6 +1589,8 @@ class ReaderPagedViewState extends State<ReaderPagedView>
           _beginOverlay(from, direction);
         } else if (_followsFinger) {
           _scrollFrom = from;
+          _scrollLeftIndex = direction > 0 ? from : target;
+          _scrollRightIndex = direction > 0 ? target : from;
           _pageDrag = _attachedPosition!.drag(
             _dragStart,
             () => _pageDrag = null,

@@ -994,6 +994,12 @@ extension _ReaderPageBuild on _ReaderPageState {
           case ReaderFullPageScrollTurn():
             final cover = state.style == ReaderPageTurnStyle.cover;
             final leftSheet = RepaintBoundary(
+              key: ValueKey((
+                'full-page-sheet',
+                state.layout,
+                state.leftIndex,
+                cover,
+              )),
               child: _buildFullPageSheet(
                 context,
                 preset,
@@ -1008,6 +1014,12 @@ extension _ReaderPageBuild on _ReaderPageState {
               ),
             );
             final rightSheet = RepaintBoundary(
+              key: ValueKey((
+                'full-page-sheet',
+                state.layout,
+                state.rightIndex,
+                cover,
+              )),
               child: _buildFullPageSheet(
                 context,
                 preset,

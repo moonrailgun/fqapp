@@ -217,11 +217,22 @@ void main() {
       matching: find.byType(ReaderStatusBar),
     );
     expect(bars, findsNWidgets(2));
-    final outgoingRect = tester.getRect(bars.at(0));
-    final incomingRect = tester.getRect(bars.at(1));
-    expect(tester.widget<ReaderStatusBar>(bars.at(0)).pageIndex, 0);
-    expect(tester.widget<ReaderStatusBar>(bars.at(1)).pageIndex, 1);
-    // Seam follows the finger at x = screenWidth - 180.
+    final outgoingBar = find.descendant(
+      of: overlayFinder,
+      matching: find.byWidgetPredicate(
+        (widget) => widget is ReaderStatusBar && widget.pageIndex == 0,
+      ),
+    );
+    final incomingBar = find.descendant(
+      of: overlayFinder,
+      matching: find.byWidgetPredicate(
+        (widget) => widget is ReaderStatusBar && widget.pageIndex == 1,
+      ),
+    );
+    final outgoingRect = tester.getRect(outgoingBar);
+    final incomingRect = tester.getRect(incomingBar);
+    // Seam follows the finger at x = screenWidth - 180; the revealed page
+    // stays stationary behind the outgoing page without per-frame clipping.
     expect(outgoingRect.left, closeTo(-180, 1.0));
     expect(incomingRect.left, closeTo(0, 1.0));
 
@@ -230,8 +241,12 @@ void main() {
       matching: find.text('整页翻页测试'),
     );
     expect(headers, findsNWidgets(2));
-    expect(tester.getTopLeft(headers.at(0)).dx, closeTo(20 - 180, 1.0));
-    expect(tester.getTopLeft(headers.at(1)).dx, closeTo(20, 1.0));
+    final headerXs = [
+      tester.getTopLeft(headers.at(0)).dx,
+      tester.getTopLeft(headers.at(1)).dx,
+    ]..sort();
+    expect(headerXs[0], closeTo(20 - 180, 1.0));
+    expect(headerXs[1], closeTo(20, 1.0));
 
     await gesture.moveBy(const Offset(-160, 0));
     await gesture.up();
